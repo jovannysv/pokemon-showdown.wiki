@@ -28,3 +28,12 @@ Nothing in the docs mentions that the console goes silent during normal operatio
 The npm install script-approval warning for esbuild isn't mentioned anywhere, despite esbuild being a direct dependency every install will trigger it for.
 One thing that was accurate: CONTRIBUTING.md's Windows-specific note that ./pokemon-showdown needs to become node pokemon-showdown on Windows.
 
+# Analysis and Design
+## Analysis
+Analysis on Pokémon Showdown means investigating what the project will require outside of implementation. In a sense, I'm able to list what I need for my system to do, rather than HOW it will achieve that (in contrast to design). For example, something concrete to investigate during analysis could be that when two people disconnect mid-battle, what should count as a fair resolution: a forced loss, a pause-and-resume, and/or a draw? The results of this investigation could be applicable to all languages outside of what PS is already written in, hence why this would fall under implementation.
+
+## Design
+Design on Pokémon Showdown means deciding the concrete mechanism that satisfies whatever policy I investigate during my analysis. As mentioned in the Analysis section, this determines the HOW of my system will achieve something, specific to the implementation. Referring to my question above, the system already HAS decided what it would do during the design. In fact, it has multiple things that are applicable: 
+1. There exists an opt-in timer button so that a move has to be made within a certain timespan, else the other user wins by default. This exists within ```timerRequesters``` and ```forcetimer``` (that can be found in index.ts in the server directory for PS).
+2. The punishment isn't a tiered policy, but a boolean. ```timeoutAutoChoose``` simply directs how harsh a penalty is within a single on or off flag.
+3. The timer isn't able to be altered, as it isn't a Config setting like ```forcetimer```. During design, the timeout's amount of time was already set by the designers.
