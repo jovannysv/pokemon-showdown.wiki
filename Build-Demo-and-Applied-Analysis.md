@@ -9,7 +9,7 @@ cp config/config-example.js config/config.js
 npm install
 node build
 node pokemon-showdown start
-
+```
 ## Build time:
 npm install: ~34 seconds (245 packages)
 node build: ~5 seconds, silent on success
