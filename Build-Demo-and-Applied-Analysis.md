@@ -40,7 +40,7 @@ Design on Pokémon Showdown means deciding the concrete mechanism that satisfies
 
 # Initial Domain Model
 
-'''mermaid
+```mermaid
 classDiagram
     class Player {
         username
@@ -95,4 +95,4 @@ classDiagram
     Player "0..*" -- "0..*" ChatRoom : joins
     Player "1" -- "0..*" LadderRating : holds
     LadderRating "0..*" -- "1" Format : ratingFor
-'''
+```
