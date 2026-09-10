@@ -37,3 +37,62 @@ Design on Pokémon Showdown means deciding the concrete mechanism that satisfies
 1. There exists an opt-in timer button so that a move has to be made within a certain timespan, else the other user wins by default. This exists within ```timerRequesters``` and ```forcetimer``` (that can be found in index.ts in the server directory for PS).
 2. The punishment isn't a tiered policy, but a boolean. ```timeoutAutoChoose``` simply directs how harsh a penalty is within a single on or off flag.
 3. The timer isn't able to be altered, as it isn't a Config setting like ```forcetimer```. During design, the timeout's amount of time was already set by the designers.
+
+# Initial Domain Model
+
+'''mermaid
+classDiagram
+    class Player {
+        username
+        joinDate
+    }
+    class Team {
+        nickname
+        generation
+    }
+    class Pokemon {
+        nickname
+        level
+        ability
+        heldItem
+    }
+    class Species {
+        name
+        types
+        baseStats
+    }
+    class Move {
+        name
+        type
+        category
+    }
+    class Format {
+        name
+        tier
+        generation
+    }
+    class Battle {
+        startTime
+        endTime
+        winner
+    }
+    class ChatRoom {
+        name
+        topic
+    }
+    class LadderRating {
+        elo
+        wins
+        losses
+    }
+
+    Player "1" -- "0..*" Team : owns
+    Team "1" -- "1..6" Pokemon : fields
+    Pokemon "0..*" -- "1" Species : isA
+    Pokemon "0..*" -- "1..4" Move : knows
+    Battle "1" -- "2" Team : includes
+    Battle "1" -- "1" Format : playedUnder
+    Player "0..*" -- "0..*" ChatRoom : joins
+    Player "1" -- "0..*" LadderRating : holds
+    LadderRating "0..*" -- "1" Format : ratingFor
+'''
