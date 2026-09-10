@@ -101,4 +101,8 @@ classDiagram
 
 | Domain concept | Where it lives in the code | How close is the match? |
 |---|---|---|
-|Species|sim/dex-species.ts:96, class Species, backed by the catalog in data/pokedex.ts|Close. The class holds exactly the domain attributes (name, types, base stats) and there's one canonical place to look.|
+|Species|sim/dex-species.ts:96, ```class Species```, backed by the catalog in ```data/pokedex.ts```|Close: The class holds exactly the domain attributes (name, types, base stats) and there's one canonical place to look.|
+|---|---|---|
+|Battle|sim/battle.ts:109 ```class Battle``` (turn order, damage calc, weather — the simulation engine) and separately server/room-battle.ts:501 ```class RoomBattle``` (timers, spectators, chat log, reconnection)|Partial/split: A "battle" is deliberately implemented as two cooperating objects at two different layers (pure simulator vs. server-hosted room). Therefore, it means there is no single class you can point to and say "that's a Battle."|
+|---|---|---|
+|Player|Fragmented across server/users.ts:338 ```class User``` (identity/connection), server/room-battle.ts:58 ```class RoomBattlePlayer``` (per-battle role: slot, ```wantsTie```, ```eliminated```), and an external MySQL row touched only through server/ladders-remote.ts:64 (rating) — with owned teams stored client-side, outside this repository entirely|Poor: There is no unified "Player" object anywhere in the codebase. Identity, in-battle state, and competitive rating are three separate things that happen to refer to the same person, kept in sync by convention rather than a shared class. What this costs: this is a real, documented source of PS bugs. Disconnect/reconnect edge cases exist specifically because User and RoomBattlePlayer can drift out of sync with each other, and any new contributor asking "where do I add a field to a player" has to learn three unrelated subsystems instead of one.|
