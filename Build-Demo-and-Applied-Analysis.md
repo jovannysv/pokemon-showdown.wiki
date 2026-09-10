@@ -100,4 +100,5 @@ classDiagram
 # Representational Gap
 
 | Domain concept | Where it lives in the code | How close is the match? |
+|---|---|---|
 |Species|sim/dex-species.ts:96, class Species, backed by the catalog in data/pokedex.ts|Close. The class holds exactly the domain attributes (name, types, base stats) and there's one canonical place to look.|
