@@ -96,3 +96,12 @@ classDiagram
     Player "1" -- "0..*" LadderRating : holds
     LadderRating "0..*" -- "1" Format : ratingFor
 ```
+
+# Representational Gap
+
+| Domain concept | Where it lives in the code | How close is the match? |
+|---|---|---|
+| Domain concept | Where it lives in the code | How close is the match? |
+|---|---|---|
+| Domain concept | Where it lives in the code | How close is the match? |
+|---|---|---|
