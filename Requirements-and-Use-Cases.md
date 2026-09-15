@@ -208,6 +208,10 @@ The project carries several hard constraints. It requires Node.js 16 or newer (`
 **Implemented in:** `server/chat-commands/moderation.ts:866` (`lock`); `server/punishments.ts` (`Punishments.lock`, `Punishments.isSharedIp`); `server/modlog/index.ts:97` (`Modlog`), `:206` (`writeSQL`); `server/chat.ts:589` (`CommandContext`, providing `checkCan`, `globalModlog`, `addGlobalModAction`).
 
 ---
+## Part 5: Use Case Diagram
+<img width="611" height="380" alt="image" src="https://github.com/user-attachments/assets/42e1a2aa-8ac4-49b8-97a9-60f0110a9776" />
+
+
 
 ## Verification Notes (for the AI Use Log)
 
