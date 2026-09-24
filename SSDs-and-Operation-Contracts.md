@@ -1,9 +1,5 @@
 # Domain Model, SSDs, and Operation Contracts
 
-**Project:** Pokémon Showdown (server repository, `smogon/pokemon-showdown`)
-**Course:** CSCI 360 — Software Architecture, Security, and Testing
-
----
 
 ## Part 1: Tighten the Domain Model
 
