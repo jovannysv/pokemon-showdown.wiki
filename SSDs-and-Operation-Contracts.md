@@ -3,8 +3,6 @@
 **Project:** Pokémon Showdown (server repository, `smogon/pokemon-showdown`)
 **Course:** CSCI 360 — Software Architecture, Security, and Testing
 
-This builds directly on the three fully-dressed use cases from the Requirements and Use Cases assignment: **Play a Ranked Ladder Battle**, **Challenge a Specific Player to a Battle**, and **Lock a Rule-Breaking User**.
-
 ---
 
 ## Part 1: Tighten the Domain Model
