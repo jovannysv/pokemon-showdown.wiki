@@ -177,6 +177,7 @@ sequenceDiagram
 
 Each contract is written for the one actor-initiated event in its SSD — the operation the actor actually asks the system to perform, not a return value or a system-pushed notification. All terms below are drawn only from the updated domain model above.
 
+
 ### Contract 1: searchBattle(formatId: FormatID)
 
 **Cross-references:** Use case Play a Ranked Ladder Battle
@@ -184,7 +185,7 @@ Each contract is written for the one actor-initiated event in its SSD — the op
 **Preconditions:**
 - The Player is connected and has chosen a username
 - The Player does not already have a BattleSearch for formatId
-- The Player holds a Team
+- If Format.requiresTeam is true, the Player holds a Team; if it is false, the Player holds no submitted Team for this search (the Format supplies one automatically at battle start)
 
 **Postconditions:**
 - A BattleSearch instance was created
@@ -200,7 +201,7 @@ Each contract is written for the one actor-initiated event in its SSD — the op
 **Preconditions:**
 - The Player (challenger) is connected and has chosen a username
 - A Player with targetId is connected
-- The Player holds a Team
+- If Format.requiresTeam is true, the Player holds a Team; if it is false, the Format will supply one automatically once the Challenge is accepted
 
 **Postconditions:**
 - A Challenge instance was created
