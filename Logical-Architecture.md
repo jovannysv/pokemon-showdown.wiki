@@ -59,37 +59,24 @@ sequenceDiagram
     participant CC as :CommandContext
     participant L as :Ladder
     participant TV as :TeamValidatorAsync
-    participant BR as :BattleReady
     participant CH as :Challenges
-    participant BC as :BattleChallenge
 
+    Note over L: precondition: Player isn't already challenging someone
     Player->>CC: challenge(targetId, formatId)
     CC->>L: makeChallenge(connection, targetUser)
-    L->>L: getChallenging(user.id)
-    alt already challenging someone
-        L-->>CC: false
-        CC-->>Player: error popup
-    else free to challenge
-        L->>L: prepBattle(connection, 'challenge')
-        L->>TV: validateTeam(team, options)
-        TV-->>L: validation result
-        L->>BR: new BattleReady(userid, formatid, settings, rating, challengeType)
-        BR-->>L: ready
-        L->>CH: search(user.id, targetUser.id)
-        alt target already sent a matching reverse challenge
-            CH-->>L: existingChall
-            L->>CH: remove(existingChall)
-            L->>L: match([existingChall.ready, ready])
-        else no existing challenge
-            CH-->>L: null
-            L->>BC: new BattleChallenge(user.id, targetUser.id, ready)
-            BC-->>L: challenge
-            L->>CH: add(challenge)
-            L->>CH: send(user.id, targetUser.id, message)
-        end
-        L-->>CC: true
-        CC-->>Player: challengeSent
+    L->>TV: validateTeam(team, options)
+    TV-->>L: ready (BattleReady)
+    L->>CH: search(user.id, targetUser.id)
+    alt target already sent a matching reverse challenge
+        CH-->>L: existingChall
+        L->>L: match([existingChall.ready, ready])
+    else no existing challenge
+        CH-->>L: null
+        L->>CH: add(new BattleChallenge(user.id, targetUser.id, ready))
+        L->>CH: send(user.id, targetUser.id, message)
     end
+    L-->>CC: true
+    CC-->>Player: challengeSent
 ```
 
 ```mermaid
