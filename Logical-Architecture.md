@@ -111,4 +111,61 @@ Circular dependency concern: server/rooms.ts:37 imports RoomBattle alongside Roo
 Cost: Neither file can be fully understood, changed, or unit-tested in isolation, so a change to RoomSettings in rooms.ts can force a matching change to room-battle.ts's option types, and a change to RoomBattle's constructor signature ripples back into rooms.ts's createBattle(). It also leaves the intended layering ambiguous to a new contributor: nothing in the file structure signals whether Room is the more fundamental abstraction that RoomBattle extends, or whether the two are peers that happen to need each other. This only becomes visible by reading both files' imports side by side, which is exactly how this was found.
 
 # GRASP in This Project
+### Applied well #1 — Information Expert: `Battle.getTarget()` asks `Dex` for move data
 
+`Battle` (`sim/battle.ts`) needs the full `Move` object — its target type, flags, and so on — to resolve who a move can hit, but `Battle` doesn't store move definitions itself. `Dex` is the class that actually holds move data (loaded from `data/moves.ts`), so `Battle` asks `Dex` for it rather than duplicating or caching the data locally. This keeps move data in exactly one place: whichever class needs move info goes through the same expert instead of maintaining its own copy that could drift out of sync.
+
+```ts
+// sim/battle.ts:2437-2438
+getTarget(pokemon: Pokemon, move: string | Move, targetLoc: number, originalTarget?: Pokemon) {
+    move = this.dex.moves.get(move);
+    let tracksTarget = move.tracksTarget;
+    // ...
+}
+```
+
+### Applied well #2 — Pure Fabrication: `TeamValidator`
+
+There is no real-world domain concept called a "team validator" — a player describing the game would never name one. It exists purely so the responsibility of checking whether a team is legal for a format doesn't get bolted onto `Team`, `Pokemon`, or `Battle`, none of which need validation rules to do their own jobs. That's a textbook Pure Fabrication: a class invented specifically for high cohesion and low coupling, not because it models something in the problem domain.
+
+```ts
+// sim/team-validator.ts:334-354
+export class TeamValidator {
+    readonly format: Format;
+    readonly dex: ModdedDex;
+    readonly gen: number;
+    readonly ruleTable: RuleTable;
+    readonly minSourceGen: number;
+    readonly toID: (str: any) => ID;
+
+    constructor(format: string | Format, dex = Dex) {
+        this.format = dex.formats.get(format);
+        // ...
+        this.dex = dex.forFormat(this.format);
+        this.gen = this.dex.gen;
+        this.ruleTable = this.dex.formats.getRuleTable(this.format);
+    }
+
+    validateTeam(team: PokemonSet[] | null, options: { /* ... */ }) { /* ... */ }
+}
+```
+
+### Violation — High Cohesion: `Battle.checkMoveMakesContact()`
+
+This single method both answers a pure simulation question ("does this move make contact, accounting for Protective Pads?") and directly emits wire-protocol output as a side effect of answering it. Cohesion is violated because the method — and, more broadly, `Battle` as a whole (this same mixing recurs at `sim/battle.ts:193,293,362,578-587` and hundreds of other call sites) — is responsible for both game-rules logic and client-facing message formatting, two responsibilities that change for entirely different reasons: a balance patch touches the same code as a protocol/display change.
+
+**Consequence:** testing "does this move correctly bypass Protective Pads" can't be isolated from testing "does the right protocol line get emitted," since both happen inside the same function call. Because this pattern repeats throughout `sim/battle.ts` rather than being kept behind a single serialization boundary, a change meant only to affect wire-protocol formatting carries real risk of touching simulation logic by accident, and vice versa.
+
+```ts
+// sim/battle.ts:1289-1298
+checkMoveMakesContact(move: ActiveMove, attacker: Pokemon, defender: Pokemon, announcePads = false) {
+    if (move.flags['contact'] && attacker.hasItem('protectivepads')) {
+        if (announcePads) {
+            this.add('-activate', defender, this.effect.fullname);
+            this.add('-activate', attacker, 'item: Protective Pads');
+        }
+        return false;
+    }
+    return !!move.flags['contact'];
+}
+```
