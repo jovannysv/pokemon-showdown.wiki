@@ -103,3 +103,12 @@ sequenceDiagram
         CC-->>Moderator: lockAnnounced
     end
 ```
+# One Architectural Concern
+Files involved: server/rooms.ts and server/room-battle.ts
+
+Circular dependency concern: server/rooms.ts:37 imports RoomBattle alongside RoomBattlePlayer, RoomBattleTimer, and RoomBattleOptions directly from ./room-battle, and uses it at runtime: Rooms.createBattle() (server/rooms.ts:2191) does new RoomBattle(room, options) (server/rooms.ts:2272). In the other direction, server/room-battle.ts:20 has import type { RoomSettings } from './rooms';. The two files that define "what a room is" and "what a battle-room is" mutually reference each other's exports: room-battle.ts needs Room's settings shape to type its own options, and rooms.ts needs the RoomBattle class to construct one. The reverse import is type-only, so TypeScript erases it at compile time and there's no runtime require-cycle crash, but neither file sits below the other in the layering, creating a circular dependency.
+
+Cost: Neither file can be fully understood, changed, or unit-tested in isolation, so a change to RoomSettings in rooms.ts can force a matching change to room-battle.ts's option types, and a change to RoomBattle's constructor signature ripples back into rooms.ts's createBattle(). It also leaves the intended layering ambiguous to a new contributor: nothing in the file structure signals whether Room is the more fundamental abstraction that RoomBattle extends, or whether the two are peers that happen to need each other. This only becomes visible by reading both files' imports side by side, which is exactly how this was found.
+
+# GRASP in This Project
+
