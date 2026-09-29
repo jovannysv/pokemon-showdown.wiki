@@ -6,46 +6,55 @@ Within the game's logic itself, however, is the pipe-filter style used. The /sim
 
 # Logical Architecture Diagram
 
-flowchart TD
-    subgraph Server["server/  —  Application Layer"]
-        Rooms["rooms.ts"]
-        RoomBattle["room-battle.ts"]
-        ChatCommands["chat-commands/"]
-        Sockets["sockets.ts"]
-        Ladders["ladders.ts"]
-        LoginServer["loginserver.ts"]
-    end
+@startuml Pokemon-Showdown-Logical-Architecture
+package "server/\nApplication Layer" as Server {
+    [rooms.ts]
+    [room-battle.ts]
+    [chat-commands/]
+    [sockets.ts]
+    [ladders.ts]
+    [loginserver.ts]
+}
 
-    subgraph Sim["sim/  —  Simulation Engine"]
-        Battle["battle.ts"]
-        Dex["dex.ts"]
-        TeamValidator["team-validator.ts"]
-        BattleStream["battle-stream.ts"]
-    end
+package "sim/\nSimulation Engine" as Sim {
+    [battle.ts]
+    [dex.ts]
+    [team-validator.ts]
+    [battle-stream.ts]
+}
 
-    subgraph Data["data/  —  Game Content"]
-        Abilities["abilities.ts"]
-        Moves["moves.ts"]
-        FormatsData["formats-data.ts"]
-        Mods["mods/"]
-    end
+package "data/\nGame Content" as Data {
+    [abilities.ts]
+    [moves.ts]
+    [formats-data.ts]
+    [mods/]
+}
 
-    subgraph Lib["lib/  —  Foundation Utilities"]
-        Fs["fs.ts"]
-        Streams["streams.ts"]
-        Database["database.ts"]
-        ProcessManager["process-manager.ts"]
-        Crashlogger["crashlogger.ts"]
-    end
+package "lib/\nFoundation Utilities" as Lib {
+    [fs.ts]
+    [streams.ts]
+    [database.ts]
+    [process-manager.ts]
+    [crashlogger.ts]
+}
 
-    Config["config/\n(config.js, formats.ts)"]
-    Databases["databases/\n(schemas/, migrations/)"]
-    Translations["translations/"]
+package "config/" as Config {
+    [config.js]
+    [formats.ts]
+}
 
-    Server --> Sim
-    Server --> Lib
-    Server --> Config
-    Server --> Translations
-    Sim --> Data
-    Sim --> Lib
-    Lib --> Databases
+package "databases/" as Databases {
+    [schemas/]
+    [migrations/]
+}
+
+package "translations/" as Translations
+
+Server --> Sim
+Server --> Lib
+Server --> Config
+Server --> Translations
+Sim --> Data
+Sim --> Lib
+Lib --> Databases
+@enduml
