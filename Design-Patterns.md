@@ -285,5 +285,70 @@ Side Note: The code snippet above cut out some If-Else statements for the sake o
 ## Design Pattern: Singleton
 ### Where it should be applied
 The Singleton design pattern should be applied in the ladder system within Showdown. As it stands, a new instance of a ladder is created every single time a match ends. 
-### Why this is a problem
-This renders certain chunks of code completely useless. 
+### Why this is a problem:
+This renders certain chunks of code completely useless. Take for instance this section of code for saving a ladder instance.
+```ts
+async save() {
+	if (this.saving) return;   // "someone is already saving, back off"
+	this.saving = true;
+	// ... write config/ladders/gen9ou.tsv ...
+	this.saving = false;
+}
+```
+That flag is meant to stop two saves writing the same file at once. But this.saving belongs to one object, and every caller has a different object.
+Both write the same file at once, which is exactly what the flag was supposed to prevent. Since each object is used once and thrown away, the flag can never block anything.
+
+### The Fix:
+Utilizing a Singleton design pattern would fix this. Keep one Ladder per format and hand back the same one every time:
+
+```ts
+const ladders = new Map<string, Ladder>();
+
+function getLadder(formatid: string) {
+	let ladder = ladders.get(formatid);
+	if (!ladder) {
+		ladder = new Ladder(formatid);
+		ladders.set(formatid, ladder);
+	}
+	return ladder;   // same object for 'gen9ou' every time
+}
+````
+Now both battles get Ladder #1. When B checks this.saving, it sees A's true and backs off. The flag works, and none of the code that calls Ladders(...) has to change.
+
+### GRASP connection: 
+Right now the data (ladderCaches) and the lock that protects it (saving) live in different places. That is low cohesion, and it breaks Information Expert, because no single object owns the ladder file. After the change, one object per format owns both the rows and the lock.
+
+# Part 3: 
+## Before:
+```ts
+// server/ladders.ts
+function getLadder(formatid: string) {
+	return new Ladder(formatid);
+}
+```
+## After:
+```ts
+// server/ladders.ts
+/**
+ * One Ladder per format, so every caller shares the same instance (and the
+ * same `saving` lock in LadderStore) instead of each getting its own.
+ *
+ * Only exact format ids are cached. Custom-rule challenges and unrecognized
+ * strings come from user input, so they get a throwaway instance instead of
+ * growing the cache.
+ */
+const ladders = new Map<string, Ladder>();
+
+function getLadder(formatid: string) {
+	const format = Dex.formats.get(formatid);
+	if (!format.exists || format.id !== formatid) return new Ladder(formatid);
+	let ladder = ladders.get(format.id);
+	if (!ladder) {
+		ladder = new Ladder(format.id);
+		ladders.set(format.id, ladder);
+	}
+	return ladder;
+}
+```
+## What's easier to change
+Anything that needs per-format shared state now has one obvious home. A save queue, a write debounce, an in-memory leaderboard or per-format rate limiting can go on the `Ladder` instance and will automatically be shared by every caller. Before, any of those added to `Ladder` would have been silently split across throwaway copies, just like the `saving` flag was.
