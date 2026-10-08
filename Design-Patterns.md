@@ -90,3 +90,112 @@ export class PRNG {
 	}
 }
 ```
+
+## 2nd Pattern Found: Observer
+### Description:
+The simulator knows hundreds of abilities, items, moves' secondary conditions, weathers and statuses. `Battle` has no code that names any of them. When damage lands, it calls `runEvent('DamagingHit', …)`. `findPokemonEventHandlers` looks through the Pokémon's status, volatiles, ability, item, species and slot conditions for an `onDamagingHit` property. `Battle` then runs whatever it finds in speed and priority order.
+
+Static, Rough Skin, Iron Barbs and the other effects that react to a hit are separate entries in `data/` that never refer to each other or to `Battle`. Without this, `Battle.damage()` would contain one growing `if (ability === 'static') … else if (item === 'rockyhelmet') …` chain per event, and every new ability would mean editing the core engine. As it is, adding an ability is a data-only change.
+
+### Roles/Classes:
+| Role | Class |
+|------|-------|
+| Subject | `Battle` (`runEvent`, `findEventHandlers`, [sim/battle.ts:758](../sim/battle.ts#L758)) |
+| Subscription record | `EventListener` ([sim/battle.ts:89](../sim/battle.ts#L89)) |
+| Observer contract | `EventMethods` ([sim/dex-conditions.ts:13](../sim/dex-conditions.ts#L13)) and the per-type handler shapes |
+| Concrete observers | `Ability`, `Item`, `Condition`, `Species`, all extending `BasicEffect` |
+| Observer state holders | `Pokemon`, `Side`, `Field`, which own the active effects |
+
+### UML Class Diagram:
+```mermaid
+classDiagram
+    direction LR
+
+    class Battle {
+        <<subject>>
+        +event: AnyObject
+        +eventDepth: number
+        +runEvent(eventid: string, target?: Pokemon | Pokemon[] | Side | Battle | null, source?: string | Pokemon | false | null, sourceEffect?: Effect | null, relayVar?: any, onEffect?: boolean, fastExit?: boolean) any
+        +priorityEvent(eventid: string, target: Pokemon | Side | Battle, source?: Pokemon | null, effect?: Effect, relayVar?: any, onEffect?: boolean) any
+        +findEventHandlers(target: Pokemon | Pokemon[] | Side | Battle, eventName: string, source?: Pokemon | null) EventListener[]
+        +findPokemonEventHandlers(pokemon: Pokemon, callbackName: string, getKey?: 'duration') EventListener[]
+        +resolvePriority(h: EventListenerWithoutPriority, callbackName: string) EventListener
+        +speedSort~T~(list: T[], comparator?: (a: T, b: T) => number) void
+    }
+
+    class EventListener {
+        <<subscription record>>
+        +effect: Effect
+        +callback?: Function
+        +state: EffectState | null
+        +effectHolder: Pokemon | Side | Field | Battle
+        +end: Function | null
+        +order: number | false
+        +priority: number
+        +subOrder: number
+    }
+
+    class EventMethods {
+        <<observer contract>>
+        +onDamagingHit?(damage: number, target: Pokemon, source: Pokemon, move: ActiveMove) void
+        +onModifyAtk?(relayVar: number, source: Pokemon, target: Pokemon, move: ActiveMove) number | void
+    }
+
+    class BasicEffect {
+        <<abstract>>
+        +id: ID
+        +name: string
+        +effectType: EffectType
+    }
+
+    class Ability
+    class Item
+    class Condition
+    class Species
+
+    class Pokemon {
+        +volatiles: EffectState[]
+        +statusState: EffectState
+        +abilityState: EffectState
+        +itemState: EffectState
+        +getAbility() Ability
+        +getItem() Item
+        +getStatus() Condition
+    }
+
+    Battle ..> EventListener : builds and notifies
+    EventListener --> BasicEffect : effect
+    BasicEffect <|-- Ability
+    BasicEffect <|-- Item
+    BasicEffect <|-- Condition
+    BasicEffect <|-- Species
+    EventMethods ..> Ability : handler signatures for
+    EventMethods ..> Item : handler signatures for
+    EventMethods ..> Condition : handler signatures for
+    Battle o--> Pokemon
+    Pokemon --> BasicEffect : holds subscribed effects
+```
+### Code Snippet:
+```ts
+// data/abilities.ts: an observer. It subscribes just by defining a property.
+static: {
+	onDamagingHit(damage, target, source, move) {
+		if (this.checkMoveMakesContact(move, source, target)) {
+			if (this.randomChance(3, 10)) source.trySetStatus('par', target);
+		}
+	},
+	name: "Static",
+},
+
+// sim/battle.ts: the subject. It collects subscribers, orders them, notifies them.
+runEvent(eventid, target, source, sourceEffect, relayVar, onEffect, fastExit) {
+	const handlers = this.findEventHandlers(target, eventid, effectSource);
+	this.speedSort(handlers);
+	for (const handler of handlers) {
+		returnVal = handler.callback.apply(this, args);   // notify
+		if (returnVal !== undefined) relayVar = returnVal;
+		if (!relayVar) break;                             // an observer can veto
+	}
+	return relayVar;
+}
+```
