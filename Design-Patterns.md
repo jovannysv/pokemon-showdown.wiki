@@ -281,3 +281,9 @@ this.teamGenerator = Teams.getGenerator(this.format, options.seed);
 team = this.teamGenerator.getTeam(options);
 ```
 Side Note: The code snippet above cut out some If-Else statements for the sake of trimming fat
+# Part 2: Finding a missing pattern
+## Design Pattern: Singleton
+### Where it should be applied
+The Singleton design pattern should be applied in the ladder system within Showdown. As it stands, a new instance of a ladder is created every single time a match ends. 
+### Why this is a problem
+This renders certain chunks of code completely useless. 
