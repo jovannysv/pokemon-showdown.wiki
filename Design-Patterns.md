@@ -352,3 +352,62 @@ function getLadder(formatid: string) {
 ```
 ## What's easier to change
 Anything that needs per-format shared state now has one obvious home. A save queue, a write debounce, an in-memory leaderboard or per-format rate limiting can go on the `Ladder` instance and will automatically be shared by every caller. Before, any of those added to `Ladder` would have been silently split across throwaway copies, just like the `saving` flag was.
+
+# Part 4: GRASP Refactoring
+
+## The violation: Low Coupling in the `/timer` command
+The `/timer` chat command ([server/chat-commands/core.ts](../server/chat-commands/core.ts), `timer`) is a controller. It should take the user's input and pass it on. Instead it reached through three objects (command → `room` → `game` → `timer`) into the timer's private `Set` of requesters, and needed an `as any` cast to do it. It then worked out the timer's state itself.
+
+### Before
+
+```ts
+// server/chat-commands/core.ts: timer()
+const timer = room.game.timer as any;               // type safety switched off
+if (!timer.timerRequesters) {                       // "is this a battle timer?"
+	return this.sendReply(this.TL`This game's timer is managed by a different command.`);
+}
+if (!target) {
+	if (!timer.timerRequesters.size) {              // "is it on?"
+		return this.sendReply(this.TL`The game timer is OFF.`);
+	}
+	const requester = [...timer.timerRequesters].join(', ');   // "who asked?"
+	return this.sendReply(this.TL`The game timer is ON (requested by ${requester})`);
+}
+// ...
+if (timer.timerRequesters.size) {                   // "is it on?" again
+	timer.stop(force ? undefined : user);
+```
+
+### After
+
+```ts
+// server/room-battle.ts: RoomBattleTimer answers questions about its own state
+isOn() {
+	return this.timerRequesters.size > 0;
+}
+/** Comma-separated userids of everyone who asked for the timer, for status messages. */
+listRequesters() {
+	return [...this.timerRequesters].join(', ');
+}
+
+// server/chat-commands/core.ts: timer() just asks
+const timer = room.battle?.timer;                   // typed RoomBattleTimer, no cast
+if (!timer) {
+	return this.sendReply(this.TL`This game's timer is managed by a different command.`);
+}
+if (!target) {
+	if (!timer.isOn()) {
+		return this.sendReply(this.TL`The game timer is OFF.`);
+	}
+	return this.sendReply(this.TL`The game timer is ON (requested by ${timer.listRequesters()})`);
+}
+// ...
+if (timer.isOn()) {
+	timer.stop(force ? undefined : user);
+```
+## What moved and why it's better
+
+The "is the timer on, and who turned it on" logic moved out of the `/timer` command and into `RoomBattleTimer`, the class that owns the `timerRequesters` set (Information Expert). The command now depends only on two small, typed methods instead of the timer's internal data structure (Low Coupling). That also removed the `as any` cast, so the compiler checks this code again. If the timer ever changes how it tracks requesters, for example from a `Set` to a map with timestamps, only `RoomBattleTimer` changes and the command keeps working.
+
+# Part 5: GoF and GRASP
+Both GoF and GRASP are extremely crucial to OOP, with GRASP dictating the design process while GoF is a catalog of patterns that developers can use to follow through on GRASP principles. In my project, a clear instance where these concepts lead to one another is in the Ladder instance creation example listed from part 2. In changing the format so that only one instance of a Ladder object can exist, I've adopted the Singleton design pattern. Furthermore, this concentrates all the information so that one object (the Ladder) owns both the rows and the lock. The object that knows about the file is the one that controls writing it.
