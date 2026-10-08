@@ -199,3 +199,85 @@ runEvent(eventid, target, source, sourceEffect, relayVar, onEffect, fastExit) {
 	return relayVar;
 }
 ```
+## 3rd Pattern Found: Factory
+### Description:
+Showdown has random battle formats for every generation (Gen 1 to Gen 9), plus variants such as CAP, Baby, Free-For-All, Let's Go and BDSP. Each one builds teams with different rules. Callers like `Battle.getTeam`, `Teams.generate` and the team validator just want "give me a team for this format". They call `getGenerator(format, seed)` and then `getTeam()`. They never import a specific generator, never check the generation, and never construct one.
+
+Without the factory, every caller would need its own copy of the format-to-generator mapping. A new format would mean finding and editing each of them, and a missed caller would fail only at runtime. Because the lookup lives in one place, adding a format is a new `teams.ts` file plus one branch in `getGenerator`.
+
+### Roles/Classes:
+| Role | Class |
+|------|-------|
+| Factory | `Teams.getGenerator` ([sim/teams.ts:628](../sim/teams.ts#L628)) |
+| Product (base) | `RandomTeams` ([data/random-battles/gen9/teams.ts:151](../data/random-battles/gen9/teams.ts#L151)) |
+| Concrete products | `RandomGen8Teams` → `RandomGen7Teams` → `RandomGen6Teams` → `RandomGen5Teams` → … → `RandomGen1Teams`, plus `RandomCAPTeams`, `RandomBabyTeams`, `RandomFFATeams` and about a dozen more |
+| Client | `Battle.getTeam` ([sim/battle.ts:3175](../sim/battle.ts#L3175)), `Teams.generate`, `TeamValidator` ([sim/team-validator.ts:390](../sim/team-validator.ts#L390)) |
+
+### UML Class Diagram:
+```mermaid
+classDiagram
+    direction TB
+
+    class Teams {
+        <<factory>>
+        +getGenerator(format: Format | string, seed?: PRNG | PRNGSeed | null) RandomTeams
+        +generate(format: Format | string, options?: PlayerOptions | null) PokemonSet[]
+    }
+
+    class Battle {
+        <<client>>
+        +teamGenerator: RandomTeams | null
+        +getTeam(options: PlayerOptions) PokemonSet[]
+    }
+
+    class RandomTeams {
+        <<product>>
+        +format: Format
+        +prng: PRNG
+        +constructor(format: Format | string, prng: PRNG | PRNGSeed | null)
+        +setSeed(prng?: PRNG | PRNGSeed) void
+        +getTeam(options?: PlayerOptions | null) PokemonSet[]
+    }
+
+    class RandomGen8Teams
+    class RandomGen7Teams
+    class RandomGen6Teams
+    class RandomGen5Teams
+    class RandomCAPTeams
+    class RandomBabyTeams
+    class RandomFFATeams
+
+    Battle ..> Teams : getGenerator(format, seed)
+    Teams ..> RandomTeams : creates
+    RandomTeams <|-- RandomGen8Teams
+    RandomGen8Teams <|-- RandomGen7Teams
+    RandomGen7Teams <|-- RandomGen6Teams
+    RandomGen6Teams <|-- RandomGen5Teams
+    RandomTeams <|-- RandomCAPTeams
+    RandomTeams <|-- RandomBabyTeams
+    RandomTeams <|-- RandomFFATeams
+```
+### Code Snippet:
+```ts
+// sim/teams.ts: the factory
+getGenerator(format: Format | string, seed: PRNG | PRNGSeed | null = null) {
+	let TeamGenerator;
+	format = Dex.formats.get(format);
+	const formatID = toID(format);
+	if (format.mod === 'gen9ssb') {
+		TeamGenerator = require(`../data/mods/gen9ssb/random-teams`).default;
+	} else if (formatID.includes('gen9babyrandombattle')) {
+		TeamGenerator = require(`../data/random-battles/gen9baby/teams`).default;
+	} else if (formatID.includes('gen9freeforallrandombattle')) {
+		TeamGenerator = require(`../data/random-battles/gen9ffa/teams`).default;
+	} else {
+		TeamGenerator = require(`../data/random-battles/${mod}/teams`).default;
+	}
+	return new TeamGenerator(format, seed);
+}
+
+// sim/battle.ts: the client only sees the RandomTeams interface
+this.teamGenerator = Teams.getGenerator(this.format, options.seed);
+team = this.teamGenerator.getTeam(options);
+```
+Side Note: The code snippet above cut out some If-Else statements for the sake of trimming fat
