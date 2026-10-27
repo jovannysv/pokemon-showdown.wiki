@@ -106,3 +106,63 @@
 
 - **Attacker gains:** arbitrary code execution as the OS user that runs the server, and possibly the host. They can read the login server public key setup, database credentials, every connected user's IP (`Users`), and all private messages and logs. They can grant or remove any rank and lock or unlock anyone.
 - **System and users lose:** confidentiality (IPs, PMs, punishment records), integrity (ladders, punishments, auth groups, replays can all be rewritten), availability (the attacker can stop the server), and accountability (logs can be wiped). UC3 becomes meaningless, because the attacker can undo any lock and lock the real staff.
+
+# Part 3: Trust Boundary Diagram
+<img width="3062" height="1755" alt="Pokemon-Showdown-Trust-Boundaries" src="https://github.com/user-attachments/assets/84b11144-b307-4000-b17b-b708140a8583" />
+### Components and boundaries
+
+Pokémon Showdown is not one trust zone. It runs as **several OS processes** (`lib/process-manager.ts`) and talks to **three kinds of outside party**. Each red dashed box in the diagram is a place where the level of trust changes:
+
+| Boundary | What is on the inside | Why trust changes here |
+|---|---|---|
+| **TB1** Public internet | Browser clients (players and attackers alike), GitHub | Anyone can send anything. |
+| **TB2** Edge | Optional reverse proxy | Operator-run, but it adds a header (`X-Forwarded-For`) that the server is configured to believe. |
+| **TB3** Sockets workers | `server/sockets.ts`, `lib/static-server.ts` | Separate processes that hold the raw sockets. The main process never touches a socket directly. |
+| **TB4** Main server process | Users, rooms, chat, ladders, punishments | Holds all global state. |
+| **TB5a/b/c** Auth levels, inside TB4 | Guest → registered → staff/console | The same process, but which code an incoming line can reach depends on who is sending it. |
+| **TB6** Child workers | Simulator, team validator, signature verifier | Separate processes that receive only strings over IPC. A crash or hang there should not take down TB4. |
+| **TB7** Local data stores | SQLite `databases/*.db`, `logs/`, `config/` | Disk state that outlives the process. `config/config.js` is *executable code*. |
+| **TB8** Login server | `play.pokemonshowdown.com/action.php` | A separate service, in a separate repository, run by a different codebase. It owns passwords and the ladder database. |
+| **TB9** DNS / DNSBL | System resolvers and blocklists | Third-party answers used to make punishment decisions. |
+| **TB10** CI pipeline | GitHub Actions `test.yml`, `publish.yml` | Builds and publishes the npm package. |
+| **TB11** npm registry | registry.npmjs.org | Source of every dependency, and where releases are published. |
+
+### Crossings (the attack surface)
+
+**Bold "Nothing"** marks a finding: a crossing where nothing checks the data, or where the only check depends on operator configuration.
+
+| # | Crossing | Data | What is validated, and by whom |
+|---|---|---|---|
+| 1 | Client → Proxy/Sockets (TB1→TB2/3) | WebSocket frames | `sockets.ts:481–490` drops empty frames, frames over 100 KB, and legacy JSON. **No transport encryption by default**: `Config.ssl = null` and `bindaddress = '0.0.0.0'` (`config-example.js:16,56`). TLS is entirely up to the operator. |
+| 2 | Proxy → Sockets (TB2→TB3) | `X-Forwarded-For` header → client IP | The header is only read if `socket.remoteAddress` is in `Config.proxyip` (`sockets.ts:467`). The rightmost untrusted entry is then taken. **Nothing** checks that the entry is a well-formed IP, and nothing rejects loopback or private addresses. This is the root of MUC2. |
+| 3 | Client → Static server (TB1→TB3) | HTTP URL path | `sockets.ts:340–360` routes only `/custom.css`, `/avatars/*`, and room-id paths. `StaticServer.servePath` rejects paths that resolve outside the root with a `startsWith(root)` check (`lib/static-server.ts:193–197`). |
+| 4 | Sockets worker → Main (TB3→TB4) | IPC lines `*socketid\nip`, `<socketid\nmessage` | **Nothing**: `Sockets.onSpawn` (`sockets.ts:31–56`) splits on `\n` and trusts the worker. This is acceptable because both are the same codebase on the same host, but it means the IP attached to every connection is exactly whatever crossing 2 produced. |
+| 5 | Raw message → chat/command layer (TB5a) | `ROOMID` + `\|` + text | `socketReceive` (`users.ts:1685`) requires a pipe and caps lines per message (`users.ts:1729`). `User.chat` throttles (`users.ts:1431–1460`). `CommandContext` enforces a 1000-character limit (`chat.ts:1316`), banwords (`chat.ts:1340`) and filters. Guests reach this layer, so all of these apply before login. |
+| 6 | Guest → Registered (TB5a→TB5b) | `/trn name,0,assertion` | **Strong.** `User.validateToken` (`users.ts:638–710`) checks the legal host, userid binding, per-connection challenge binding, expiry (25 h default), and the RSA signature. The only bypass is `Config.noguestsecurity` (`config-example.js:463`, default `false`). |
+| 7 | Main → Verifier worker (TB4→TB6) | Assertion data + signature | The verifier (`verifier.ts:20–28`) uses `Config.loginserverpublickey`, so only assertions signed with the login server's private key pass. Note that the configured algorithm is **RSA-SHA1** (`config-example.js:192`), a deprecated hash. |
+| 8 | Registered → Staff/Console (TB5b→TB5c) | Any privileged command | Every command calls `checkCan` (`chat.ts:463`) → `Auth.hasPermission` (`user-groups.ts:113`), which uses the group from `config/usergroups.csv` or the login server's userType. The console additionally requires `hasConsoleAccess` (`users.ts:619`), which trusts `connection.ip` from crossing 2. |
+| 9 | Main → Team validator (TB4→TB6) | Packed team string | A size cap of about 25 KB is enforced *before* IPC (`team-validator-async.ts:58`). Full legality is checked by `TeamValidator.validateTeam` in the worker (`team-validator-async.ts:25`). |
+| 10 | Main → Simulator (TB4→TB6) | `>p1 <choice>` | **Two layers.** `RoomBattle.choose` (`room-battle.ts:624–646`) takes the slot from the server-side `playerTable[user.id]`, so a client cannot move for its opponent, and checks the request id is current. `Side.choose` (`sim/side.ts:1185+`) then validates the choice against the battle state. |
+| 11 | Simulator → Main (TB6→TB4) | Battle protocol | **Nothing** at the boundary: output is split by channel (`extractChannelMessages`) and relayed to clients. It is trusted because user-controlled strings (nicknames) were already filtered at crossing 9. |
+| 12 | Main → Login server (TB4→TB8) | `serverid`, **`servertoken`**, actions | **Nothing protects transport.** `LoginServerInstance.makeRequests` (`loginserver.ts:132–141`) POSTs to `Config.loginserver`, which defaults to **`http://`** (`config-example.js:191`). The server's shared secret travels in cleartext. |
+| 13 | Login server → Main (TB8→TB4) | JSON responses (`mmr`, `ladderupdate`, replay results) | **Only "does it parse as JSON"** (`loginserver.ts:143`). There is no signature and, by default, no TLS. `Ladder.getRating` turns the `mmr` response into the rating used for matchmaking (`ladders-remote.ts:44–55`). *This is the main "trusts what it should verify" finding; see below.* |
+| 14 | GitHub → Webhook listener (TB1→TB4) | Push / PR JSON | `githubhook` checks an HMAC-SHA1 `X-Hub-Signature` **only if `Config.github.secret` is set** (`node_modules/githubhook/index.js:96–107`). `config-example.js` documents no secret, so by default **nothing** authenticates the sender. The comparison is also a plain `!==`, not constant-time. Output is HTML-escaped with `Utils.html` before it is posted into rooms (`chat-plugins/github.ts`), which limits a forged payload to spoofing announcements. |
+| 15 | IPTools ↔ DNS/DNSBL (TB4↔TB9) | DNSBL and reverse-DNS answers | **Nothing** (no DNSSEC). The answers decide `#dnsbl` semilocks and `#hostfilter` locks (`punishments.ts:1758–1764`). A spoofed answer can wrongly semilock or un-flag a user, but cannot grant privileges. |
+| 16 | Main → SQLite (TB4→TB7) | SQL | All queries use prepared statements with bound parameters. A grep for `` prepare(`...${ `` or `` exec(`...${ `` in `server/` and `lib/` finds **no** string-interpolated SQL. Schemas are loaded from `databases/schemas/*.sql` (`friends.ts:93`). |
+| 17 | Main → Logs (TB4→TB7) | Modlog, roomlogs | Written by the same process with no integrity protection. Anyone with code execution in TB4 (MUC2) can rewrite history. |
+| 18 | `config/` → Main (TB7→TB5c) | `config.js` (executed), `usergroups.csv` (ranks) | **Nothing.** The config is `require()`d and hot-reloaded when `watchconfig` is `true` (the default), and `usergroups.csv` is read verbatim (`user-groups.ts:356`). Anyone with write access to `config/` gets code execution and can grant any rank. Filesystem permissions are the only control. |
+| 19 | Maintainer → CI (TB10) | Commit to `master` | `publish.yml` runs `test.yml` and then publishes whenever the `package.json` version changes. GitHub branch protection (configured outside the repo) is the only gate. |
+| 20 | CI → npm (TB10→TB11) | Published package | `publish.yml` uses `permissions: id-token: write` and an `npm` environment, i.e. OIDC trusted publishing instead of a long-lived token. Analysed in Part 6. |
+| 21 | npm → CI / server (TB11→TB10) | Dependencies | `npm ci` checks `package-lock.json` integrity hashes. Analysed in Part 6. |
+
+### One place the project trusts what it should verify: login server responses (crossings 12–13)
+
+**What is trusted.** The game server treats every byte that comes back from `Config.loginserver` as authoritative. The only test is that it is JSON (`loginserver.ts:143`). With the shipped default of `http://play.pokemonshowdown.com/` (`config-example.js:191`), that traffic crosses the network unencrypted and unauthenticated. The login assertions that arrive via the *client* are RSA-signed and carefully checked (crossing 6). The responses the server fetches *itself* are not signed at all. The project verifies the channel it does not control (the client) more carefully than one it assumes it controls (its own HTTP request), but that request also travels over a network it does not control.
+
+**What would happen if that trust were misplaced.** Consider an attacker who can observe or alter traffic between the game server and the login server: someone on a shared hosting network, a compromised router, or a hostile DNS resolver returning a different IP for the login server host.
+
+1. **Credential theft (crossing 12).** Every request carries `servertoken` in the POST body. Once captured, the attacker can call `action.php` *as that game server*: submit `ladderupdate` results for battles that never happened, upload replays, or invalidate CSS. That is ladder tampering without ever playing (MUC1 at scale).
+2. **Response forgery (crossing 13).** By rewriting the `mmr` response, the attacker controls the rating that `Ladder.getRating` caches (`ladders-remote.ts:44–55`). Since `matchmakingOK` pairs players on that number, the attacker can steer who gets matched with whom, for example forcing their own alts together (MUC1, step 3). Rewriting `ladderupdate` responses changes the ratings shown in every battle room.
+3. **Blast radius.** The login *assertion* is still safe, because its signature is checked against a public key stored locally. So this does not directly enable account takeover. The damage is to **integrity** (ladder, replays) and to the **confidentiality** of the server's own credential.
+
+**What verifying it would look like.** Require `https://` for `Config.loginserver` (refuse to start otherwise, in `server/config-loader.ts`), so the server authenticates the login server through TLS certificate validation and the token is encrypted in transit. The stronger fix is to have the login server sign its responses the way it already signs assertions, and check them with the existing `verifier.ts` worker.
