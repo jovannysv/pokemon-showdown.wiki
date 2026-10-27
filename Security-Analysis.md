@@ -167,3 +167,5 @@ Pokémon Showdown is not one trust zone. It runs as **several OS processes** (`l
 3. **Blast radius.** The login *assertion* is still safe, because its signature is checked against a public key stored locally. So this does not directly enable account takeover. The damage is to **integrity** (ladder, replays) and to the **confidentiality** of the server's own credential.
 
 **What verifying it would look like.** Require `https://` for `Config.loginserver` (refuse to start otherwise, in `server/config-loader.ts`), so the server authenticates the login server through TLS certificate validation and the token is encrypted in transit. The stronger fix is to have the login server sign its responses the way it already signs assertions, and check them with the existing `verifier.ts` worker.
+
+# Part 4: Threat Model
