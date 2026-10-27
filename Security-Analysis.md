@@ -109,7 +109,8 @@
 
 # Part 3: Trust Boundary Diagram
 <img width="3062" height="1755" alt="Pokemon-Showdown-Trust-Boundaries" src="https://github.com/user-attachments/assets/84b11144-b307-4000-b17b-b708140a8583" />
-### Components and boundaries
+
+## Components and boundaries
 
 Pokémon Showdown is not one trust zone. It runs as **several OS processes** (`lib/process-manager.ts`) and talks to **three kinds of outside party**. Each red dashed box in the diagram is a place where the level of trust changes:
 
@@ -127,7 +128,7 @@ Pokémon Showdown is not one trust zone. It runs as **several OS processes** (`l
 | **TB10** CI pipeline | GitHub Actions `test.yml`, `publish.yml` | Builds and publishes the npm package. |
 | **TB11** npm registry | registry.npmjs.org | Source of every dependency, and where releases are published. |
 
-### Crossings (the attack surface)
+## Crossings (the attack surface)
 
 **Bold "Nothing"** marks a finding: a crossing where nothing checks the data, or where the only check depends on operator configuration.
 
@@ -155,7 +156,7 @@ Pokémon Showdown is not one trust zone. It runs as **several OS processes** (`l
 | 20 | CI → npm (TB10→TB11) | Published package | `publish.yml` uses `permissions: id-token: write` and an `npm` environment, i.e. OIDC trusted publishing instead of a long-lived token. Analysed in Part 6. |
 | 21 | npm → CI / server (TB11→TB10) | Dependencies | `npm ci` checks `package-lock.json` integrity hashes. Analysed in Part 6. |
 
-### One place the project trusts what it should verify: login server responses (crossings 12–13)
+## One place the project trusts what it should verify: login server responses (crossings 12–13)
 
 **What is trusted.** The game server treats every byte that comes back from `Config.loginserver` as authoritative. The only test is that it is JSON (`loginserver.ts:143`). With the shipped default of `http://play.pokemonshowdown.com/` (`config-example.js:191`), that traffic crosses the network unencrypted and unauthenticated. The login assertions that arrive via the *client* are RSA-signed and carefully checked (crossing 6). The responses the server fetches *itself* are not signed at all. The project verifies the channel it does not control (the client) more carefully than one it assumes it controls (its own HTTP request), but that request also travels over a network it does not control.
 
