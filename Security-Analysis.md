@@ -1,7 +1,6 @@
 # Part 1: Misuse Case Diagram
 ``
-usecase-beta
- Pokemon-Showdown-Misuse-Cases
+@startuml Pokemon-Showdown-Misuse-Cases
 ' Extends docs/use-case-diagram.puml (A1b) with attacker behaviour.
 ' Misuse cases are drawn as black ellipses; attackers sit outside the system boundary.
 left to right direction
@@ -80,4 +79,5 @@ UC1 ..> C1 : <<include>>
 UC1 ..> C4 : <<include>>
 UC2 ..> C4 : <<include>>
 UC3 ..> C3 : <<include>>
+@enduml
 ``
