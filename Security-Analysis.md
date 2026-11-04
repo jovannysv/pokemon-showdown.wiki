@@ -1,5 +1,6 @@
 # Part 1: Misuse Case Diagram
-<img width="2817" height="821" alt="image" src="https://github.com/user-attachments/assets/c6fca95d-e130-455e-b4db-3aaa2ab7668a" />
+<img width="2817" height="821" alt="image" src="https://github.com/user-attachments/assets/b0d7457d-0eab-4509-aa76-c2d5e632d164" />
+
 - **Three attacker actors**, drawn outside the system boundary: a *Ladder Cheater*, a *Locked User* trying to evade punishment, and an *External Attacker* who has stolen or is trying to steal an account.
 - **Four misuse cases** (black), each the inverse of a normal use case.
 - **Four controls** (blue). Each is a security use case that already exists in the code, labelled with the function that implements it.
@@ -108,7 +109,8 @@
 - **System and users lose:** confidentiality (IPs, PMs, punishment records), integrity (ladders, punishments, auth groups, replays can all be rewritten), availability (the attacker can stop the server), and accountability (logs can be wiped). UC3 becomes meaningless, because the attacker can undo any lock and lock the real staff.
 
 # Part 3: Trust Boundary Diagram
-<img width="3062" height="1755" alt="Pokemon-Showdown-Trust-Boundaries" src="https://github.com/user-attachments/assets/84b11144-b307-4000-b17b-b708140a8583" />
+<img width="3062" height="1755" alt="image" src="https://github.com/user-attachments/assets/39422e5b-79f1-4f8e-a63b-b11856804e69" />
+
 
 ## Components and boundaries
 
