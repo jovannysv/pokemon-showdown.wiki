@@ -246,7 +246,6 @@ A complementary check belongs in `server/config-loader.ts`: warn at startup when
 
 ---
 # Part 5: Security Bug History
-## Part 5: Security Bug History
 
 **Where I looked:**
 - **GitHub Security tab:** https://github.com/smogon/pokemon-showdown/security. The project has **no `SECURITY.md`** and one published advisory, which concerns the Dex site (see the end of this part).
