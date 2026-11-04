@@ -169,3 +169,284 @@ Pokémon Showdown is not one trust zone. It runs as **several OS processes** (`l
 **What verifying it would look like.** Require `https://` for `Config.loginserver` (refuse to start otherwise, in `server/config-loader.ts`), so the server authenticates the login server through TLS certificate validation and the token is encrypted in transit. The stronger fix is to have the login server sign its responses the way it already signs assertions, and check them with the existing `verifier.ts` worker.
 
 # Part 4: Threat Model
+### Summary
+
+| # | Risk | Asset | STRIDE | OWASP 2021 | Likelihood | Impact | Crossing / misuse case |
+|---|---|---|---|---|---|---|---|
+| R1 | Client IP spoofed through `X-Forwarded-For` | Dev console (`/eval`, `/bash`) and every IP-based control | **Spoofing** → Elevation of Privilege | **A07** Identification and Authentication Failures | Low–Medium | **Critical** | #2, #8 · MUC2, MUC3 |
+| R2 | Login server channel in cleartext and unauthenticated | `servertoken` credential; ladder and replay integrity | **Information Disclosure** → Tampering | **A02** Cryptographic Failures | Medium | High | #12, #13 |
+| R3 | Rated results accepted from games nobody played | Ladder ratings (the integrity of UC1) | **Tampering** | **A04** Insecure Design | **High** | Medium | #10, #11 · MUC1 |
+
+---
+
+### R1: Client IP spoofing grants console access and defeats IP-based controls
+
+**Asset at risk.** The developer console. `/eval` (`server/chat-commands/admin.ts:1524`) and `/bash` give arbitrary code execution as the server's OS user. The same spoofed value also feeds every other IP-based decision: punishments (`Punishments.checkIp`, `punishments.ts:1724`), matchmaking (`ladders.ts:347`), and the host filter.
+
+**STRIDE: Spoofing**, leading to **Elevation of Privilege**. The attacker claims to be `127.0.0.1`, and the server grants that address console rights.
+
+**OWASP: A07:2021 Identification and Authentication Failures.** `hasConsoleAccess()` (`users.ts:619–626`) uses the client IP as an authentication factor. That IP comes from a header the client can write (`sockets.ts:466–476`). This is CWE-290, *Authentication Bypass by Spoofing*, which OWASP lists under A07.
+
+**Likelihood: Low–Medium.** Two conditions are both required: a proxy misconfiguration (a pass-through `X-Forwarded-For` or an over-broad `proxyip`), and control of an account that already has the `console` permission. The default config (`proxyip = false`) is safe. But a proxy is the normal way to run TLS in front of this server, and the comment on `proxyip` (`config-example.js:78–84`) never warns that the console depends on it.
+
+**Impact: Critical.** Full code execution on the host. The attacker can read every user's IP and PMs, rewrite ranks and punishments, wipe the modlog (crossing 17), and stop the server. It breaks confidentiality, integrity and availability at once.
+
+**Architectural mitigation: in `server/sockets.ts` (the network worker, TB3), at crossing 2.**
+
+1. When the IP is taken from `X-Forwarded-For`, accept only a value that is a syntactically valid IP (`net.isIP`). Reject loopback or private addresses unless `socket.remoteAddress` is *itself* loopback.
+2. Send **both** the resolved client IP and a flag saying whether the IP came from a proxy header across the IPC line (`*socketid\nip\nprotocol`, `sockets.ts:478`). `hasConsoleAccess()` in `server/users.ts` then refuses console access to any connection whose IP was proxy-derived.
+
+**Why here and not elsewhere.** The sockets worker is the **only component that sees both** the real TCP peer (`socket.remoteAddress`) and the header. Once the IP crosses into the main process (crossing 4), it is just a string and its origin is lost. `users.ts` cannot tell whether `127.0.0.1` is a real local admin or a forged header. Putting the check in `hasConsoleAccess()` alone would therefore be guessing. Putting it in the proxy config (nginx) would protect only the operators who configured nginx correctly, and the server should not depend on that.
+
+A complementary check belongs in `server/config-loader.ts`: warn at startup when `proxyip` contains a range wider than about a /24, or when `consoleips` contains an IP while `proxyip` is set. That file is the single point every deployment's config passes through.
+
+---
+
+### R2: The login server channel is cleartext and its responses are unauthenticated
+
+**Asset at risk.** The `servertoken` credential, which proves to the login server that a request comes from this game server. Also the integrity of the data that flows back over that channel: ratings (`mmr`), ladder update results, and replay uploads.
+
+**STRIDE: Information Disclosure**, then **Tampering**. Reading the token lets an attacker impersonate the server to the login server. Altering responses lets them rewrite the ratings matchmaking relies on (`ladders-remote.ts:44–55`).
+
+**OWASP: A02:2021 Cryptographic Failures.** The token is sent in cleartext (CWE-319, *Cleartext Transmission of Sensitive Information*) because `Config.loginserver` defaults to `http://play.pokemonshowdown.com/` (`config-example.js:191`) and `loginserver.ts:132` POSTs to whatever that URL says. The only cryptographic protection on this link is on the assertion, and it uses **RSA-SHA1** (`config-example.js:192`).
+
+**Likelihood: Medium.** Every community server built from `config-example.js` gets the `http://` default. Exploiting it needs a position on the network path: a shared host, a cloud VPC neighbour, or DNS poisoning of the login server hostname. That is harder than a web exploit but routine for a motivated attacker. I could not, and did not try to, confirm what the official server uses in production.
+
+**Impact: High.** With a stolen token, an attacker can submit `ladderupdate` calls for battles that never took place and upload replays under the server's identity. That is MUC1 without needing any accounts. Forged `mmr` responses let them steer matchmaking. Account takeover is *not* possible this way, because assertions are still signature-checked locally (crossing 6). That is why the impact stops at High rather than Critical.
+
+**Architectural mitigation: in `server/config-loader.ts`, inside `load()`.** Refuse to start (or `pushError` loudly) when `config.loginserver` does not begin with `https://`, unless the host is `localhost` or `127.0.0.1`. Change the default in `config/config-example.js:191` to `https://`. The longer-term structural fix is for the login server to **sign its responses** with the same key pair it uses for assertions. `server/loginserver.ts` would verify them through the existing `server/verifier.ts` worker before resolving any request.
+
+**Why here and not elsewhere.** `loginserver.ts` is a transport client: it should send what it is told to. `ladders-remote.ts` and `replays.ts` are consumers and would each need their own check. The **config loader** already exists to reject unsafe configurations at startup (it does this for missing `better-sqlite3`, `config-loader.ts:57–64`). It runs once for every deployment, so the protection holds no matter which feature makes the request. Response signing belongs at the `LoginServerInstance` boundary because that is the single choke point where all responses enter.
+
+---
+
+### R3: The ladder accepts rated results from games that were never played
+
+**Asset at risk.** Ladder ratings, which the matchmaker, the public leaderboard, and community selection all depend on. This is the integrity of UC1, *Play a Ranked Ladder Battle*.
+
+**STRIDE: Tampering.** The attacker alters the rating data by feeding the system fake game results.
+
+**OWASP: A04:2021 Insecure Design.** No line of code is wrong. The design simply has no rule that a rated result must come from a game that was actually played. `RoomBattle.end()` sends *any* finished rated battle to `updateLadder()` (`room-battle.ts:856`), including a forfeit on turn 0 or a timeout loss (`room-battle.ts:462`). The anti-collusion check in `matchmakingOK` (`ladders.ts:332–370`) uses only an exact IP and the single most recent opponent. Part 2 (MUC1) walks through bypassing it with two IPs and three free accounts.
+
+**Likelihood: High.** It needs no technical skill, no misconfiguration, and nothing except free accounts and a phone hotspot. The incentive (leaderboard rank) is permanent and visible.
+
+**Impact: Medium.** Ladder integrity and player trust suffer, honest players are displaced, and moderators lose time. No confidentiality loss, and no system compromise.
+
+**Architectural mitigation: in `server/room-battle.ts`, `RoomBattle.end()`, before the `updateLadder()` call at line 856.** If `this.endType === 'forfeit'` and `this.turn` (`room-battle.ts:546`) is below a small threshold (for example, fewer than 3 turns), do not send the result to the ladder. Tell both players the game was too short to be rated. A second, complementary control belongs in `server/ladders.ts` `matchmakingOK()`: keep a bounded history of recent opponents per user, not just `lastMatch`, and compare IPs by subnet using `IPTools`.
+
+**Why here and not elsewhere.** `RoomBattle` is the **only layer that knows *how* the game ended and how long it lasted**. The `endType` and `turn` fields live on this object. `Ladders.updateRating()` (`ladders-remote.ts:64`) only receives two names and a score. The login server only receives the `ladderupdate` request. So neither can tell a real win from a turn-0 forfeit. Putting the check in the client would be meaningless, since the attacker controls it. The matchmaking change belongs in `ladders.ts` because that is the only place both players are known *before* a rated room is created, which makes it the cheapest point to refuse.
+
+---
+
+### Risks considered but ranked lower
+
+- **Unauthenticated GitHub webhook (crossing 14).** A forged payload can only post HTML-escaped announcements into staff rooms. That is spoofing with low impact.
+- **`config/` as an execution boundary (crossing 18).** The impact is Critical, but exploiting it needs filesystem write access, at which point the attacker already owns the host.
+- **Denial of service through chat floods.** This is already mitigated by layered throttles: the 100 KB frame cap, the multiline cap, the per-user chat queue, and the name-change throttle (crossings 1 and 5).
+
+---
+# Part 5: Security Bug History
+## Part 5: Security Bug History
+
+**Where I looked:**
+- **GitHub Security tab:** https://github.com/smogon/pokemon-showdown/security. The project has **no `SECURITY.md`** and one published advisory, which concerns the Dex site (see the end of this part).
+- **Commit history:** `git log -i -E --grep="escape(d)? ?html|unescaped|html injection|injection"` matches **35 commits between 2014-05-12 and 2026-08-02**. Nearly all are "Escape HTML in *X*" fixes.
+
+The project's security history is dominated by **one recurring class of bug**. I analyse two instances of it, five years apart.
+
+### Issue 1: HTML injection in `/makegroupchat` (2020)
+
+- **PR:** https://github.com/smogon/pokemon-showdown/pull/7424, "makegroupchat - prevent HTML injection", by sparkyneko. Merged by Zarel on 2020-09-27.
+- **Commit:** `4be093ec5` "Fix injection issue in /makegroupchat (#7424)".
+- **What was wrong.** In `server/chat-commands/room-settings.ts`, the group chat welcome banner was built from two template literals joined with `+`. Only the first carried the `Utils.html` tag, which escapes interpolated values. The second interpolated the user-chosen `${title}` raw. The result went into the room's `introMessage`, which is sent as HTML to **every user who joins**. Any user who could create a group chat could therefore inject arbitrary markup, such as fake staff notices or phishing links, into a page other users render.
+
+  ```diff
+   const titleMsg = Utils.html`Welcome to ${parent ? room.title : user.name}'s` +
+  -	`${!/^[0-9]+$/.test(title) ? ` ${title}` : ''}${parent ? ' subroom' : ''} groupchat!`;
+  +	Utils.html`${!/^[0-9]+$/.test(title) ? ` ${title}` : ''}${parent ? ' subroom' : ''} groupchat!`;
+  ```
+
+- **Architectural root cause.** The server builds client HTML by **string concatenation**, and escaping is **opt-in per template literal**. A template literal with the `Utils.html` tag is safe. The same literal without the tag is equally valid TypeScript and produces exactly the same type (`string`). Nothing in the type system or the output sinks (`introMessage`, `addRaw`, `sendReplyBox`, `|html|`) can tell escaped HTML from raw HTML. So one missing tag, next to a correct one, is invisible to reviewers.
+- **Structural or narrow?** **Narrow.** One tag was added to one line. Nothing stops the same mistake in the next template.
+- **OWASP:** **A03:2021 Injection**. The 2021 edition merges cross-site scripting into A03 (CWE-79).
+
+### Issue 2: Unescaped HTML template in `/show` (2025)
+
+- **PR:** https://github.com/smogon/pokemon-showdown/pull/11225, "`/show`: Fix unescaped HTML template", by MathyFurret. Merged by KrisXV on 2025-06-29. (The PR has no description and no security discussion.)
+- **Commit:** `687b1c4ae`.
+- **What was wrong.** In `server/chat-commands/info.ts`, `/show <twitch link>` built its output from a tagged template followed by an **untagged** one: `` buf += `<twitch src="${link}" />` ``. `link` is the user's argument (`Utils.splitFirst(target, ',')`). The result is broadcast to the room with `sendReplyBox`, so a `"` in the link could break out of the `src` attribute and add attributes or elements. The fix tagged the second template.
+
+  ```diff
+   buf = Utils.html`Watching <b><a class="subtle" href="https://twitch.tv/${toID(channelId)}">${channelId}</a></b>...<br />`;
+  -buf += `<twitch src="${link}" />`;
+  +buf += Utils.html`<twitch src="${link}" />`;
+  ```
+
+- **Architectural root cause.** **Identical to Issue 1**: string-built HTML with opt-in escaping, and an untagged template concatenated onto a tagged one. It is almost character-for-character the same mistake, in a different file, **five years later**.
+- **Structural or narrow?** **Narrow** again.
+- **OWASP:** **A03:2021 Injection** (CWE-79).
+
+### Can the same class of bug reappear? It already has
+
+- **The fixes were narrow, so the class keeps coming back.** There are 35 matching commits over 12 years. The most recent ones are `9736f75eb` "Ladder tracker: Escape HTML in player names", `3d25154b0` "Artemis: Escape HTML in edithistory" and `50ad403c5` "Help tickets: Escape HTML in lock reason". All follow the same pattern: someone notices a raw interpolation and adds escaping at that one site.
+- **A structural fix exists but is opt-in.** In January 2022 the project added `server/chat-jsx.tsx` (first used in `f61b4a1ad`, "Wi-Fi: Convert to TSX"). JSX escapes every interpolated value by default, which removes the bug class for code written that way. But only code that has been converted gets the benefit. Issue 2 happened in 2025, in a file that still builds HTML from strings.
+- **The same class appears in a sibling repository.** The project's only published advisory is **GHSA-mhxm-2m4w-v95q**, "Reflected DOM XSS in Tier and Tag Routes on dex.pokemonshowdown.com" (https://github.com/smogon/pokemon-showdown/security/advisories/GHSA-mhxm-2m4w-v95q, Moderate, CWE-79, published 2026-08-18). There, decoded URL path segments were concatenated into HTML and passed to jQuery `.html()`. The root cause, HTML built from strings, is the same one in a different repository.
+- **What a structural fix would look like.** Make the HTML sinks (`sendReplyBox`, `addRaw`, `introMessage`, and any `|html|`/`|raw|` writer) accept only a **branded `SafeHTML` type** that can be produced only by `Utils.html` or by JSX rendering. A raw string would then be a **compile-time error**, not a review-time catch. A cheaper interim step is an ESLint rule in `eslint-ps-standard.mjs` that flags untagged template literals containing `<` when they are concatenated into those sinks.
+
+---
+# Part 6: Supply Chain & Dependency Analysis
+### SBOM
+
+- **File:** [docs/sbom.json](sbom.json), **CycloneDX 1.5**.
+- **Command:** `npm sbom --sbom-format cyclonedx > docs/sbom.json` (npm 11.17.0, Node 24.19.0), run against the installed tree of this fork at `package.json` version 0.11.11.
+
+| Measure | Count | How it was counted |
+|---|---|---|
+| Dependencies declared directly in `package.json` | **31** | 6 `dependencies` + 11 `optionalDependencies` + 14 `devDependencies` |
+| Packages in the SBOM | **240** | `components.length` in `docs/sbom.json` (201 required, 39 optional) |
+
+**The gap:** each of the 31 packages the project chose pulls in its own dependencies, and those pull in theirs, so about 87% of what is installed (209 of 240 packages) was never chosen or reviewed by anyone on the project.
+
+(`npm audit` reports 379 dependencies because it reads `package-lock.json`, which also lists optional sub-trees, such as the `sqlite3` native build chain, that were not installed on this machine. The SBOM counts only what is actually installed.)
+
+### Known vulnerabilities
+
+`npm audit` reported **27 vulnerable packages: 2 critical, 16 high, 6 moderate, 3 low**. The most significant one sits directly on the network edge (crossing 1).
+
+#### CVE-2026-54466 / GHSA-xv26-6w52-cph6: `websocket-driver` message corruption via length headers
+
+- **Advisory:** https://github.com/advisories/GHSA-xv26-6w52-cph6 (opened and read)
+- **Affected range:** `websocket-driver` **< 0.7.5**. Patched in **0.7.5**.
+- **Installed:** **0.7.4**, pinned in `package-lock.json:4602–4604`, reached through `sockjs@0.3.24` (directly, and via `faye-websocket@0.11.4`).
+- **Severity:** Critical, CVSS v4 9.2. CWE-130, *Improper Handling of Length Parameter Inconsistency*.
+- **Breaks:** **Integrity** (VI:H). Confidentiality and availability are not affected.
+- **What it is.** In the old *draft-75/76* WebSocket framing, the length header is a run of bytes with the high bit set. A client can send an endless run of such bytes. The parsed length grows past what a JavaScript number can represent exactly, so the payload that follows is parsed wrongly.
+
+**Is it reachable? Yes, by default.** This call path needs no configuration from the operator:
+
+1. A client opens a WebSocket upgrade to `/showdown/websocket`, the endpoint configured by `prefix: '/showdown'` (`server/sockets.ts:385–388`).
+2. `sockjs.createServer(options)` (`server/sockets.ts:403`) sends the upgrade to `node_modules/sockjs/lib/trans-websocket.js:25`, `new FayeWebsocket(req, …)`.
+3. `node_modules/faye-websocket/lib/faye/websocket.js:17` calls `driver.http(request, …)`.
+4. `node_modules/websocket-driver/lib/websocket/driver/server.js:104–107`: if the request carries `Sec-WebSocket-Key1`/`Key2` instead of `Sec-WebSocket-Version`, the server picks the **`Draft76`** driver. **The client chooses this by choosing its headers.**
+5. `node_modules/websocket-driver/lib/websocket/driver/draft75.js:46`: `this._length = (octet & 0x7F) + 128 * this._length;` runs once per byte with the high bit set, with no upper bound. This is the vulnerable code.
+6. The misparsed frame is emitted as a `message` and reaches `socket.on('data')` (`server/sockets.ts:480`), then crossing 4 into the main process.
+
+**Practical impact for Pokémon Showdown is lower than the CVSS score suggests.** The corrupted stream belongs to the attacker's own connection. Everything that comes out still passes the application's own checks: the 100 KB cap (`sockets.ts:484`), the `ROOMID|` format (`users.ts:1701`), throttles and command permissions. So I found no way to use it to impersonate another user or skip a permission check. The real problem is that the edge parser accepts unbounded, attacker-chosen framing on a protocol version no real client has used in more than a decade.
+
+#### Second, conditionally reachable: CVE-2026-54490 / GHSA-mp7j-qc5w-4988
+
+- **Advisory:** https://github.com/advisories/GHSA-mp7j-qc5w-4988 (opened and read)
+- **Affected range:** `websocket-driver` **< 0.7.5**.
+- **Breaks:** **Availability** (CWE-770). With `permessage-deflate`, the size limit is checked against the *compressed* length, so a small frame can inflate to a much larger message.
+- **Reachability: not with the default config.** It triggers only when `Config.wsdeflate !== null`, at which point `sockets.ts:393–396` loads `permessage-deflate` into faye's extensions. The default is `exports.wsdeflate = null` (`config-example.js:26`). Any operator who turns on compression with the commented example (`config-example.js:39`) makes it reachable. The application's 100 KB check runs only *after* decompression, so it cannot help.
+
+**Packages that only sit in the tree.** Several high or critical advisories are in development-only or optional sub-trees that the running server never loads. Examples: `tar` and `node-gyp` (the `sqlite3` native build chain), `serialize-javascript` and `diff` (`mocha`), and `minimatch`, `brace-expansion` and `js-yaml` (`eslint`/`mocha`). They matter for **developer and CI machines**, not for production servers.
+
+### Provenance
+
+| Distribution channel | What is in place | Could a user prove the artifact matches the commit it claims? |
+|---|---|---|
+| **npm package** `pokemon-showdown@0.11.11` | `.github/workflows/publish.yml` publishes from GitHub Actions with `permissions: id-token: write` and an `npm` environment, i.e. **OIDC trusted publishing**. The registry entry has a **SLSA v1 provenance attestation** (`npm view pokemon-showdown dist.attestations` → `predicateType: https://slsa.dev/provenance/v1`) and a registry signature. `npm audit signatures` in this fork: *245 packages have verified registry signatures, 22 have verified attestations.* | **Yes.** The attestation names the workflow run and source commit, and `npm audit signatures` verifies it. |
+| **GitHub Release** `v0.11.11` (https://github.com/smogon/pokemon-showdown/releases/tag/v0.11.11) | The GitHub API shows **`assets: []`**, so the only downloads are GitHub's auto-generated source archives. **No `.sig`, no `.intoto.jsonl`, no attestation.** The tag is a **lightweight** tag (the ref points straight at commit `739a5e1`), so it cannot carry a signature. The commit itself shows GitHub's web-flow "Verified" signature. | **No.** A tarball cannot be verified offline, and nothing stops the tag being moved. |
+| **`git clone`** (how most community servers are actually deployed, per `server/README.md:27`, which recommends cloning or "Download ZIP" and updating with `/updateserver`) | Commits merged through the GitHub web UI are signed by GitHub (`%G?` = `E` locally, meaning signed but with GitHub's key not in my keyring). Commits **pushed directly to `master` by maintainers are unsigned** (`%G?` = `N`, e.g. `9736f75eb`, `a374f2c29`). | **No.** `master` has a mix of signed and unsigned commits, and no signed tags. |
+
+**Not present anywhere:** `cosign` or `sigstore` steps in the workflows, `actions/attest-build-provenance`, a `SECURITY.md`, or `.github/dependabot.yml`.
+
+### OWASP mapping
+
+- **A06:2021 Vulnerable and Outdated Components.**
+  - `websocket-driver@0.7.4` is still pinned more than five months after the fix (0.7.5, June 2026). The fix is **within `sockjs`'s declared range** (`^0.7.4`), so it needs only a lockfile refresh, yet `package-lock.json` was last touched by the v0.11.11 release commit on 2026-07-27, after the advisory came out.
+  - Two direct dependencies also carry advisories: `mysql2` (GHSA-3f6p-5ww8-9rcr, credential leak via auth plugin downgrade) and `nodemailer` (several header-injection advisories). Both are used only when an operator configures MySQL or crash-log email.
+  - Part 3's crossing 7 uses **RSA-SHA1**, an outdated algorithm. That is the same category applied to cryptography.
+- **A08:2021 Software and Data Integrity Failures.**
+  - npm consumers get verifiable provenance.
+  - `git clone` and source-tarball consumers, who are the main audience for server software, get none: no signed tags, no release attestations, and unsigned direct pushes on `master`.
+  - The GitHub webhook (crossing 14) accepts unsigned payloads by default.
+  - `config.js` is hot-reloaded and executed with no integrity check (crossing 18).
+
+### Recommendation: automated dependency updates with an audit gate in CI
+
+**The change:**
+1. Add `.github/dependabot.yml` with `package-ecosystem: npm`, a weekly schedule, and security updates enabled.
+2. Add one step to `.github/workflows/test.yml`: `npm audit --omit=dev --audit-level=critical`.
+
+The first opens a pull request as soon as a patched version is available within range. The `websocket-driver` 0.7.5 bump would have arrived as a one-line lockfile PR in June. The second makes CI fail when a **runtime** dependency has a critical advisory, so the problem is caught where every contribution already passes, rather than depending on someone remembering to run `npm audit`.
+
+**Why this one first.** The provenance gap is real, but it is a weaker threat to this project than its stale dependencies are. The npm channel is already attested, and the vulnerable `websocket-driver` is on the network edge today.
+
+**What it costs the maintainers:**
+- **Review load:** a steady stream of bot PRs. With 27 advisories open now, the first week would be noisy.
+- **Triage:** CI may go red for advisories that have no fix yet or that cannot be reached. That needs an `--omit=optional` decision or an audit allowlist that someone has to maintain.
+- **Risk:** some regression risk from minor-version bumps in dependencies that the test suite does not cover, such as `sockjs` and the SQL drivers.
+- **Effort:** roughly one afternoon to set up, plus ongoing minutes per week.
+
+---
+# Part 7: Implement One Control
+**Commit:** [`80023b3` — A5-Fix: Skip ladder update for early-forfeit rated battles in RoomBattle](https://github.com/jovannysv/pokemon-showdown/commit/80023b30a5bdfe6039a04d7e08ad182d540e170c)
+
+**What it closes:**
+- **Threat model:** **R3** (ladder accepts rated results from games that were never played).
+- **Misuse case:** **MUC1**, step 5 (turn-0 `/forfeit` still updates the ladder), and extension 4a (the inactivity timeout, which also sets `endType = 'forfeit'`).
+- **Crossings:** **10/11**, the boundary between the main process and the simulator. It is the point where a battle's outcome comes back from the simulator and is turned into a rated result.
+
+### Before: `server/room-battle.ts:855–857` (parent commit `37da7eb6b`)
+
+```ts
+		Chat.runHandlers('onBattleEnd', this, winnerid, this.players.map(p => p.id));
+		if (this.room.rated && !this.options.isBestOfSubBattle) {
+			void this.updateLadder(p1score, winnerid);
+```
+
+### After: `server/room-battle.ts:57–58` and `server/room-battle.ts:857–863`
+
+```ts
+// rated battles that end by forfeit before this turn don't affect the ladder (anti win-trading)
+const MIN_RATED_FORFEIT_TURN = 3;
+```
+
+```ts
+		Chat.runHandlers('onBattleEnd', this, winnerid, this.players.map(p => p.id));
+		if (this.room.rated && this.endType === 'forfeit' && this.turn < MIN_RATED_FORFEIT_TURN) {
+			this.room.rated = 0;
+			this.room.add(`|-message|This battle ended by forfeit before turn ${MIN_RATED_FORFEIT_TURN}, so it will not affect ladder ratings.`);
+		}
+		if (this.room.rated && !this.options.isBestOfSubBattle) {
+			void this.updateLadder(p1score, winnerid);
+```
+
+When the check fires, `room.rated` becomes `0`. The battle then takes the existing unrated branch (`logBattle` only when `Config.logchallenges` is set), so no new code path is introduced. Both players see a message explaining why.
+
+**Regression tests** were added in `test/server/room-battle.js`:
+- *should not update the ladder for rated battles forfeited in the first turns*
+- *should still update the ladder for rated battles that were played out*
+
+Both replace `updateLadder` with a counter, so nothing reaches a login server.
+
+### Why it belongs in `RoomBattle.end()` and nowhere else
+
+- **`RoomBattle` is the only component that knows both how the game ended and how long it lasted.**
+  - `endType` is set by `forfeitPlayer()` (`room-battle.ts:1057`).
+  - `turn` is updated from the simulator's `|turn|` lines (`room-battle.ts:784`).
+- **The ladder layer can't do it.** `Ladders.updateRating()` (`ladders-remote.ts:64`) receives only two names and a score, so it cannot tell a real win from a turn-0 forfeit.
+- **The login server can't do it.** It sees only the `ladderupdate` request.
+- **The client can't do it.** The attacker controls the client.
+- **The simulator shouldn't do it.** It knows the turn, but it has no idea what "rated" means, and adding ladder policy to `sim/` would break the one-way `server → sim` dependency documented in A3.
+
+### Build and test results
+
+| Run | Command | Result |
+|---|---|---|
+| Before the change | `npm test` (runs `eslint`, then `mocha`, then `tsc`) | **2370 passing, 74 pending, 0 failing**. Lint clean, `tsc` clean. |
+| After the change | `npm test` | **2372 passing, 74 pending, 0 failing**. Lint clean, `tsc` clean. |
+| New tests against the **old** code (change stashed) | `npx mocha test/server/room-battle.js` | **1 failing**: *should not update the ladder for rated battles forfeited in the first turns*. This shows the test detects the bug. |
+
+### What it does not fix
+
+- **Win-trading itself.** Win-trading still works if the alt plays two turns and then forfeits. This raises the cost and makes the pattern visible in logs, but a determined cheater can still do it. The matchmaking half of the R3 mitigation is **not** implemented: a per-user history of recent opponents and subnet-level IP comparison in `Ladder.matchmakingOK()` (`ladders.ts:332`).
+- **Throwing the game on purpose.** Losing deliberately by making bad moves until all Pokémon faint ends with `endType = 'normal'` and is still rated. Detecting that needs offline analysis of battle logs, not a rule at the boundary.
+- **Best-of-3 sets.** `BestOfGame` captures `rated` per game and sets the sub-battle room's `rated` to 0 itself (`room-battle-bestof.ts:230–233`), so this check never fires inside a set. The set result is rated by `room-battle-bestof.ts:465–467`. The equivalent check would need to go there.
+- **Honest early forfeits.** Some legitimate players forfeit at team preview against a bad matchup. They no longer gain or lose rating for it. That is a deliberate trade-off.
+- **R1 and R2.** This change does nothing for the IP-spoofing and login server risks.
+- **Upstream.** No pull request was opened against `smogon/pokemon-showdown`, and the change was tested only against this local copy.
+
+---
