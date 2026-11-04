@@ -109,7 +109,7 @@
 - **System and users lose:** confidentiality (IPs, PMs, punishment records), integrity (ladders, punishments, auth groups, replays can all be rewritten), availability (the attacker can stop the server), and accountability (logs can be wiped). UC3 becomes meaningless, because the attacker can undo any lock and lock the real staff.
 
 # Part 3: Trust Boundary Diagram
-<img width="3062" height="1755" alt="image" src="https://github.com/user-attachments/assets/39422e5b-79f1-4f8e-a63b-b11856804e69" />
+<img width="3752" height="1755" alt="image" src="https://github.com/user-attachments/assets/139e0c5d-7793-4bc5-a2cd-85906340e638" />
 
 
 ## Components and boundaries
