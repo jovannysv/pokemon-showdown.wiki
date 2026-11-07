@@ -93,7 +93,7 @@ These are the most important code files with the least behaviour actually exerci
 
 The well-tested centre of the project is the **simulator**: `sim/battle.ts` 88.89%, `sim/pokemon.ts` 94.39% and `sim/battle-actions.ts` 100% function coverage. Coverage drops steeply as code moves outward to the **network, process and moderation layers**. Those are the layers the A5 threat model found most exposed.
 
-## Part 2: Characterize What Exists
+# Part 2: Characterize What Exists
 
 **Commit:** `36856b380` *A7-Tests: Characterize matchmaking, login token validation and static file server* (37 tests). A follow-up commit, `c81bc7331` *A7-Tests: Fix lint errors in coverage runner and token tests*, fixed lint only; see "Notes for Part 5".
 
@@ -162,7 +162,7 @@ The existing suite already *executed* `matchmakingOK` (indirectly, through `test
 
 ---
 
-## Part 3: Red, Green, Refactor On A Real Defect
+# Part 3: Red, Green, Refactor On A Real Defect
 
 ### Finding the defect
 
@@ -259,7 +259,7 @@ Adding the check to `serveFile` would have **changed behaviour**, so it does not
 
 ---
 
-## Part 4: What The Code Told You
+# Part 4: What The Code Told You
 
 ### What fought me, and which design rule it breaks
 
