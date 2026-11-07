@@ -315,3 +315,4 @@ after fix:   GET /avatars/..%2Favatars.json -> 403
 **How to report it.** Because this is a security bug, it should be reported **privately to the maintainers**, not as a public issue or PR. The repository has no `SECURITY.md` (A5, Part 5), so that means GitHub's private vulnerability reporting if it is enabled, or contacting a maintainer directly. Per the course rules, I have not opened anything against the upstream repository and have tested only my local copy.
 
 ---
+# Part 5:
