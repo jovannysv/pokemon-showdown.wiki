@@ -316,3 +316,27 @@ after fix:   GET /avatars/..%2Favatars.json -> 403
 
 ---
 # Part 5:
+## What did testing this code tell you about how the project is built?
+1. The simulator was built to be tested, and the server wasn't.
+
+Tests: sim/ has 79% function coverage and dense assertions (1,985 tests, 3,655 asserts). The server has about 27% function coverage. admin.ts is at 3.6% and tournaments/index.ts at 1%.
+The rules say so too: the lint config (eslint.config.mjs:120-127) bans globals in sim/ and data/ ("import what you need instead"), but has no such rule for server/. The project knowingly holds its core to a stricter standard than everything around it.
+2. The server is built for a live service. Every obstacle in Part 4 traces back to globals: Config, Users, Rooms, Verifier and Monitor are all set in server/index.ts. That looks deliberate. sockets.ts even has the comment "this is global so it can be hotpatched if necessary", and admin.ts has hot-patch commands.
+
+The design favours swapping code into a running server without kicking thousands of players off. Testability is what it gave up: a test has to snapshot and restore Config by hand, and replace Date.now globally.
+
+3. The server grew one feature at a time, from many contributors. There are 46 chat plugins (mafia, trivia, scavenger hunts, auctions), each with low coverage. The test setup reflects this: test/main.js starts the whole server, and users-utils.js reimplements the socket protocol just to create one user. Nobody designed the server's pieces to be pulled apart, so the tests can't pull them apart either.
+
+## What was the defect, how did you find it, and what was the smallest change that fixed it? 
+The file server is supposed to refuse any file outside its folder, but it checks that by comparing text, not folders, so a neighbouring folder whose name begins the same way gets through.
+
+## Where did the AI assistant help and where did it mislead you?
+Off rip, Claude started the assignment with ignoring a full test, opting instead to run Mocha. In doing so, my coverage test failed to find **two **errors that would have been otherwise caught with `npm run test` (as a full test would utilize a lint test):
+1. Monitor was used as an undeclared global in the token tests.
+2. A Promise executor returned a value in test/coverage.js.
+Both of these are fine at runtime but errors regardless.
+
+## Which component would you least like to change without tests, and why?
+The login and rename path in server/users.ts: rename() → validateToken() → handleRename() → merge(). It decides who a connection is and what rights it gets, and the existing tests never run it as production does.
+The reason I wouldn't change it here is because a mistake here can lead to severe problems. A bug in handleRename can give the wrong person system-operator rights (userType '3' sets isSysop = true), fail to apply a permalock, or merge two people's connections into one account. In A5 terms that's spoofing and elevation of privilege on the most sensitive boundary (crossing 6), not a cosmetic problem.
+
